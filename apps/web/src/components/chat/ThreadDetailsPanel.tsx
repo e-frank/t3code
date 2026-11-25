@@ -25,11 +25,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
-import {
-  ThreadDetailsContext,
-  ThreadDetailsUsage,
-  type ThreadDetailsUsageInput,
-} from "./ThreadDetailsUsage";
+import { ThreadDetailsForkContext, ThreadDetailsForkUsage } from "./ThreadUsageLimits";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
@@ -96,7 +92,7 @@ interface ThreadDetailsPanelProps extends Pick<
   onAddProjectScript: ComponentProps<typeof ProjectScriptsControl>["onAddScript"];
   onUpdateProjectScript: ComponentProps<typeof ProjectScriptsControl>["onUpdateScript"];
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
-  usage: ThreadDetailsUsageInput;
+  usage: ComponentProps<typeof ThreadDetailsForkUsage>;
   taskList: TaskListPlan | null;
 }
 
@@ -311,12 +307,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             visible.tasks && props.taskList ? (
               <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
             ) : null,
-          usage: visible.usage ? (
-            <ThreadDetailsUsage {...props.usage} environmentId={props.environmentId} />
-          ) : null,
+          usage: visible.usage ? <ThreadDetailsForkUsage {...props.usage} /> : null,
           context:
             visible.context && props.usage.contextWindow ? (
-              <ThreadDetailsContext usage={props.usage.contextWindow} />
+              <ThreadDetailsForkContext {...props.usage} />
             ) : null,
           machineLoad: visible.machineLoad ? (
             <ThreadDetailsMachineLoad environmentId={props.environmentId} />
