@@ -26,10 +26,10 @@ import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
 import {
-  ThreadDetailsContext,
-  ThreadDetailsUsage,
-  type ThreadDetailsUsageInput,
-} from "./ThreadDetailsUsage";
+  ThreadDetailsForkContext,
+  ThreadDetailsForkUsage,
+  type ThreadDetailsForkUsageInput,
+} from "./ThreadUsageLimits";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
@@ -102,7 +102,7 @@ interface ThreadDetailsPanelProps extends Pick<
   onAddProjectScript: ComponentProps<typeof ProjectScriptsControl>["onAddScript"];
   onUpdateProjectScript: ComponentProps<typeof ProjectScriptsControl>["onUpdateScript"];
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
-  usage: ThreadDetailsUsageInput;
+  usage: ThreadDetailsForkUsageInput;
   taskList: TaskListPlan | null;
 }
 
@@ -343,7 +343,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
             ) : null,
           usage: visible.usage ? (
-            <ThreadDetailsUsage
+            <ThreadDetailsForkUsage
               {...props.usage}
               environmentId={props.environmentId}
               cwd={props.gitCwd}
@@ -351,7 +351,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           ) : null,
           context:
             visible.context && props.usage.contextWindow ? (
-              <ThreadDetailsContext usage={props.usage.contextWindow} />
+              <ThreadDetailsForkContext
+                {...props.usage}
+                environmentId={props.environmentId}
+                cwd={props.gitCwd}
+              />
             ) : null,
           machineLoad: visible.machineLoad ? (
             <ThreadDetailsMachineLoad environmentId={props.environmentId} />
