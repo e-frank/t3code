@@ -4,7 +4,7 @@ import { msg } from "gt-react";
 import {
   pickSnoozePreset as pickSharedSnoozePreset,
   resolveSnoozePresets as resolveSharedSnoozePresets,
-  snoozeWakeLabel,
+  snoozeWakeLabel as sharedSnoozeWakeLabel,
   type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
 
@@ -15,16 +15,45 @@ import { serverEnvironment } from "../state/server";
 import { formatShortTimestamp } from "../timestampFormat";
 import { toastManager } from "./ui/toast";
 
-export { snoozeWakeLabel, type SnoozePreset };
+export type { SnoozePreset };
 
-/** The snooze menu for a thread, from its environment's presets, read when the menu opens. */
+/**
+ * Fork: an indefinite snooze is a far wake time, so the server, the shelf order and the wake clocks
+ * treat it like any other snooze, and only labels tell it apart. Close enough that upstream's
+ * mobile app, which shows the days left, shows four digits.
+ */
+const INDEFINITE_SNOOZE_UNTIL = "2054-01-01T00:00:00.000Z";
+
+export function isIndefiniteSnooze(snoozedUntil: string | null | undefined): boolean {
+  return snoozedUntil != null && Date.parse(snoozedUntil) >= Date.parse(INDEFINITE_SNOOZE_UNTIL);
+}
+
+/** The shared wake label ("3h", "2d"), "∞" for an indefinite snooze. */
+export function snoozeWakeLabel(
+  ...args: Parameters<typeof sharedSnoozeWakeLabel>
+): ReturnType<typeof sharedSnoozeWakeLabel> {
+  return isIndefiniteSnooze(args[0]) ? "∞" : sharedSnoozeWakeLabel(...args);
+}
+
+/**
+ * The snooze menu for a thread, from its environment's presets, read when the menu opens. The fork
+ * adds "Indefinitely" last: the presets stop at 30 days.
+ */
 export function resolveSnoozePresets(
   now: Date,
   timestampFormat: TimestampFormat,
   environmentId: EnvironmentId,
   resolve: MessageResolver = m,
 ): ReadonlyArray<SnoozePreset> {
-  return resolveSharedSnoozePresets(now, snoozeOptions(timestampFormat, environmentId), resolve);
+  return [
+    ...resolveSharedSnoozePresets(now, snoozeOptions(timestampFormat, environmentId), resolve),
+    {
+      id: "indefinite",
+      label: resolve(msg("Indefinitely")),
+      whenLabel: "",
+      snoozedUntil: INDEFINITE_SNOOZE_UNTIL,
+    },
+  ];
 }
 
 /** A shown menu choice as picked; see the shared `pickSnoozePreset`. */
