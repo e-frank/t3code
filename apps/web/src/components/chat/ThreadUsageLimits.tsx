@@ -7,17 +7,19 @@ import type {
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import {
-  antigravityWindowLimitsModel,
+  collectProviderUsageLimits,
   elapsedShare,
   remainingPercent,
 } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
-import { useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
 
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
 import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
+import { Badge } from "../ui/badge";
+import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ANTHROPIC_PROMPT_CACHE_TTL_MS, ThreadContextWindow } from "./ThreadContextWindow";
 import { resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
@@ -51,6 +53,19 @@ function usageTone(window: ServerProviderUsageWindow): { text: string; bar: stri
 
 const weekdayFormatter = new Intl.DateTimeFormat("en-US", { weekday: "short" });
 const pad2 = (value: number) => String(value).padStart(2, "0");
+const DAY_MS = 86_400_000;
+
+/**
+ * Fixed European style, "Sat 23:20" or "Thu 29.10. 09:00": the host locale can be en-US even on a
+ * German setup, which would give AM/PM and month-first dates. The date is added once the weekday
+ * alone is ambiguous.
+ */
+function resetLabel(resetsAt: number, now: number): string {
+  const date = new Date(resetsAt);
+  const day =
+    resetsAt - now >= DAY_MS ? ` ${pad2(date.getDate())}.${pad2(date.getMonth() + 1)}.` : "";
+  return `${weekdayFormatter.format(date)}${day} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
 
 /**
  * The accounts the selected model draws on, as upstream's `ThreadDetailsUsage` resolves them: the
@@ -71,14 +86,9 @@ function resolveAccounts(
   if (!provider || !resolved) return null;
   const label = providerClients.get(provider.driver)?.label ?? String(provider.driver);
   if (resolved.kind === "instance") {
-    const windows = resolved.limits.windows.filter(
-      (window) => provider.driver !== "antigravity" || antigravityWindowLimitsModel(window, model),
-    );
     return {
       driver: provider.driver,
-      accounts: [
-        { key: provider.instanceId, name: label, limits: { ...resolved.limits, windows } },
-      ],
+      accounts: [{ key: provider.instanceId, name: label, limits: resolved.limits }],
     };
   }
   const accounts = new Map<string, UsageAccount>();
@@ -177,6 +187,229 @@ function CompactWindow(props: {
   );
 }
 
+type DialogAccount = UsageAccount & {
+  readonly driver: ServerProvider["driver"];
+  readonly plan: string | undefined;
+};
+
+/**
+ * Every account with usage limits, one report per driver, the selected provider's driver first
+ * and the selected instance first within it. Drivers without limits are skipped. With proxy
+ * accounts present the CLI's own block is a copy of one of them or the proxy key itself, so only
+ * the proxy accounts are shown.
+ */
+function collectAllUsageAccounts(
+  selectedId: ProviderInstanceId | null,
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+  now: number,
+): DialogAccount[] {
+  const selected = providers.find((provider) => provider.instanceId === selectedId);
+  const ordered = selected
+    ? [selected, ...providers.filter((provider) => provider !== selected)]
+    : providers;
+  const done = new Set<ServerProvider["driver"]>();
+  const accounts: DialogAccount[] = [];
+  for (const provider of ordered) {
+    if (!provider.enabled || done.has(provider.driver)) continue;
+    const report = collectProviderUsageLimits(provider.instanceId, providers, sources, now);
+    if (report === null || report.accounts.length === 0) continue;
+    done.add(provider.driver);
+    const proxied = report.accounts.filter((account) => account.sourceLabel !== undefined);
+    const shown = [...(proxied.length > 0 ? proxied : report.accounts)].sort(
+      (left, right) =>
+        Number(right.instanceId === selectedId) - Number(left.instanceId === selectedId),
+    );
+    for (const account of shown) {
+      accounts.push({
+        key: `${account.driver}:${account.id}`,
+        name:
+          account.displayName?.trim() ||
+          account.email ||
+          (account.sourceLabel === undefined
+            ? account.label
+            : account.id.slice(account.id.indexOf(":") + 1).replace(/\.json$/, "")),
+        driver: account.driver,
+        plan: account.plan,
+        limits: account.limits,
+      });
+    }
+  }
+  return accounts;
+}
+
+function WindowCell(props: {
+  readonly window: ServerProviderUsageWindow | undefined;
+  readonly now: number;
+}) {
+  const { window, now } = props;
+  if (!window) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <span className="text-muted-foreground text-xs">unavailable</span>
+        <div className="h-1.5 rounded-full bg-input" />
+      </div>
+    );
+  }
+  const used = usedPercent(window);
+  const tone = usageTone(window);
+  const share = elapsedShare(window, now);
+  const resetsAt = window.resetsAt === undefined ? null : Date.parse(window.resetsAt);
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex min-w-0 items-baseline gap-2">
+        <span className={cn("font-semibold text-sm tabular-nums", tone.text)}>{used}%</span>
+        {resetsAt === null || Number.isNaN(resetsAt) ? null : (
+          <span className="truncate text-muted-foreground text-xs tabular-nums">
+            {formatDuration(resetsAt - now)} → {resetLabel(resetsAt, now)}
+          </span>
+        )}
+      </div>
+      <div
+        role="img"
+        aria-label={`${window.label}: ${used}% used`}
+        className="relative h-1.5 rounded-full bg-input"
+      >
+        {used > 0 ? (
+          <div
+            className={cn("absolute inset-y-0 left-0 rounded-full", tone.bar)}
+            style={{ width: `${used}%` }}
+          />
+        ) : null}
+        {share === null ? null : (
+          // Even-pace mark: usage left of it is under pace, right of it ahead.
+          <span
+            aria-hidden
+            className="absolute -inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-foreground/70"
+            style={{ left: `clamp(1px, ${share * 100}%, calc(100% - 1px))` }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ProviderGroup(props: {
+  readonly accounts: readonly DialogAccount[];
+  readonly now: number;
+}) {
+  const { accounts, now } = props;
+  const driver = accounts[0]!.driver;
+  const label = providerClients.get(driver)?.label ?? String(driver);
+  const columns = groupColumns(accounts);
+  const gridStyle = {
+    gridTemplateColumns: `minmax(9rem, 1.1fr) repeat(${Math.max(columns.length, 1)}, minmax(0, 1fr))`,
+  };
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <ProviderInstanceIcon driverKind={driver} displayName={label} iconClassName="size-4" />
+        <span className="font-semibold text-sm">{label}</span>
+        <Badge variant="secondary" size="sm">
+          {accounts.length}
+        </Badge>
+      </div>
+      <div className="overflow-hidden rounded-lg border">
+        <div
+          className="grid gap-x-6 bg-muted/40 px-4 py-2 font-medium text-2xs text-muted-foreground uppercase tracking-wide"
+          style={gridStyle}
+        >
+          <span>Subscription</span>
+          {columns.map((column) => (
+            <span key={column.kind}>{column.title}</span>
+          ))}
+        </div>
+        {accounts.map((account) => {
+          const notice = limitsNotice(account.limits);
+          return (
+            <div
+              key={account.key}
+              className="grid items-center gap-x-6 border-t px-4 py-3"
+              style={gridStyle}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <ProviderInstanceIcon
+                  driverKind={account.driver}
+                  displayName={label}
+                  iconClassName="size-4"
+                />
+                <div className="flex min-w-0 flex-col">
+                  <span className="truncate font-medium text-foreground text-sm">
+                    <AccountName name={account.name} />
+                  </span>
+                  {account.plan ? (
+                    <span className="truncate text-muted-foreground text-xs">{account.plan}</span>
+                  ) : null}
+                </div>
+              </div>
+              {notice ? (
+                <span
+                  className="text-muted-foreground text-xs"
+                  style={{ gridColumn: `span ${Math.max(columns.length, 1)}` }}
+                >
+                  {notice}
+                </span>
+              ) : (
+                columns.map((column) =>
+                  column.title === null ? (
+                    <div key={column.kind} />
+                  ) : (
+                    <WindowCell
+                      key={column.kind}
+                      window={account.limits.windows.find((window) => window.kind === column.kind)}
+                      now={now}
+                    />
+                  ),
+                )
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/** Usage across all providers, grouped by provider. Accounts are only collected while open. */
+function UsageLimitsDialog(props: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly now: number;
+  readonly providerInstanceId: ProviderInstanceId | null;
+  readonly providers: readonly ServerProvider[];
+  readonly sources: UsageLimitSourceSnapshots;
+}) {
+  const { open, now } = props;
+  const accounts = open
+    ? collectAllUsageAccounts(props.providerInstanceId, props.providers, props.sources, now)
+    : [];
+  const groups = new Map<ServerProvider["driver"], DialogAccount[]>();
+  for (const account of accounts) {
+    groups.set(account.driver, [...(groups.get(account.driver) ?? []), account]);
+  }
+  return (
+    <Dialog open={open} onOpenChange={props.onOpenChange}>
+      <DialogPopup className="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>Usage limits</DialogTitle>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="flex flex-col gap-6 pb-2">
+            {groups.size === 0 ? (
+              <span className="text-muted-foreground text-sm">
+                No provider reports usage limits.
+              </span>
+            ) : null}
+            {[...groups.values()].map((group) => (
+              <ProviderGroup key={group[0]!.driver} accounts={group} now={now} />
+            ))}
+          </div>
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
 interface ThreadDetailsForkUsageInput {
   readonly providerInstanceId: ProviderInstanceId | null;
   readonly model: string | null;
@@ -192,11 +425,12 @@ interface ThreadDetailsForkUsageInput {
 /**
  * The thread details "Usage" item in this fork's layout: per account its icon and name over one
  * row of its session and weekly windows. Upstream's `ThreadDetailsUsage.logic` picks the accounts,
- * and a click opens upstream's usage page. Replaces `ThreadDetailsUsage` behind the same setting.
+ * and a click opens the fork's dialog with every provider's accounts. Replaces
+ * `ThreadDetailsUsage` behind the same setting.
  */
 export function ThreadDetailsForkUsage(props: ThreadDetailsForkUsageInput) {
   const { providerInstanceId, model, providers, sources } = props;
-  const navigate = useNavigate();
+  const [dialogOpen, setDialogOpen] = useState(false);
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   const resolved = resolveAccounts(providerInstanceId, model, providers, sources, now);
@@ -204,7 +438,7 @@ export function ThreadDetailsForkUsage(props: ThreadDetailsForkUsageInput) {
   const { driver, accounts } = resolved;
   const label = providerClients.get(driver)?.label ?? String(driver);
   const columns = groupColumns(accounts).slice(0, 2);
-  const openUsage = () => void navigate({ to: "/usage" });
+  const openUsage = () => setDialogOpen(true);
 
   return (
     <ThreadDetailsSection
@@ -212,11 +446,20 @@ export function ThreadDetailsForkUsage(props: ThreadDetailsForkUsageInput) {
       title="Usage limits"
       showHeading={false}
     >
-      {/* A div, not a link: account names can hold their own reveal button. */}
+      {/* A sibling: React events bubble through portals, so inside it would reopen on every click. */}
+      <UsageLimitsDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        now={now}
+        providerInstanceId={providerInstanceId}
+        providers={providers}
+        sources={sources}
+      />
+      {/* A div, not a button: account names can hold their own reveal button. */}
       <div
         role="button"
         tabIndex={0}
-        aria-label="Open usage"
+        aria-label="Show usage limits for all providers"
         onClick={openUsage}
         onKeyDown={(event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
